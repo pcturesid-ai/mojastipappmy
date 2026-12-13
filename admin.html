@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mojastip Admin</title><link rel="stylesheet" href="style.css"></head><body>
+<header><h1>Admin</h1><a href="#" onclick="keluar()">Keluar</a></header>
+<main><form id="login" class="card" hidden onsubmit="masuk(event)"><input name="email" type="email" placeholder="Email" required><input name="password" type="password" placeholder="Password" required><button class="full">Masuk</button></form>
+<div id="app" hidden><div class="tabs" id="tabs"></div><div id="isi"></div></div></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+<script>
+const TAB = { pesanan: 'Pesanan', produk: 'Produk', tempat: 'Tempat', driver: 'Driver', setelan: 'Setelan' };
+let tab = 'pesanan';
+const isi = $('#isi');
+const data = f => Object.fromEntries(new FormData(f));
+
+async function tampil(t = tab) {
+  tab = t;
+  $('#tabs').innerHTML = Object.entries(TAB).map(([k, v]) => `<button class="${k === t ? 'on' : ''}" onclick="tampil('${k}')">${v}</button>`).join('');
+  await HAL[t]();
+}
+
+const HAL = {
+  async pesanan() {
+    const [list, drivers] = await Promise.all([
+      q(db.from('pesanan').select('*, pesanan_item(*), tempat(nama,lat,lng)').order('id', { ascending: false }).limit(50)),
+      q(db.from('profil').select('*').eq('peran', 'driver').eq('aktif', true))]);
+    const hari = new Date().toDateString();
+    const selesai = list.filter(p => p.status === 'selesai' && new Date(p.dibuat).toDateString() === hari);
+    const jml = k => selesai.reduce((a, p) => a + p[k], 0);
+    isi.innerHTML = `<div class="card"><b>Hari ini: ${selesai.length} selesai</b><div class="sub">Ongkir ${rp(jml('ongkir'))} · driver ${rp(jml('bagian_driver'))} · admin ${rp(jml('ongkir') - jml('bagian_driver'))}</div></div>
+      <div class="acts"><a class="btn" href="index.html" target="_blank">+ Order Baru</a><button class="alt" onclick="tampil()">Muat ulang</button></div><br>` +
+      list.map(p => {
+        const jarak = d => d.lat == null ? Infinity : km(d.lat, d.lng, p.tempat.lat, p.tempat.lng);
+        const urut = [...drivers].sort((a, b) => jarak(a) - jarak(b));
+        const info = d => d.lat == null ? 'lokasi belum ada' : `${jarak(d).toFixed(1)} km, ${Math.round((Date.now() - new Date(d.lokasi_waktu)) / 60000)} mnt lalu`;
+        const buka = !['selesai', 'batal'].includes(p.status);
+        return `<div class="card"><div class="row"><b>#${p.id} ${esc(p.nama)}</b><span class="tag">${p.status.replace('_', ' ')}</span></div>
+          <div class="sub">${esc(p.tempat.nama)} → ${esc(p.alamat)}</div>
+          <div>${p.pesanan_item.map(i => `${i.jumlah}x ${esc(i.nama)}`).join(', ')}</div>
+          <div class="sub">${esc(p.catatan)}</div>
+          <div><b>${rp(p.total)}</b> <span class="sub">(ongkir ${rp(p.ongkir)}, ${p.jarak_km} km)</span></div>
+          ${buka && p.status !== 'menunggu_konfirmasi' ? `<select onchange="tugaskan(${p.id},this.value)"><option value="">Pilih driver (terdekat di atas)</option>
+            ${urut.map(d => `<option value="${d.id}" ${d.id === p.driver_id ? 'selected' : ''}>${esc(d.nama)} (${info(d)})</option>`).join('')}</select>` : ''}
+          <div class="acts"><a class="btn alt" target="_blank" href="${waLink(p.nomor_wa, `Halo ${p.nama}, pesanan #${p.id} total ${rp(p.total)}.`)}">Chat WA</a>
+          <a class="btn alt" target="_blank" href="${peta(p.lat, p.lng)}">Peta</a>
+          ${p.status === 'menunggu_konfirmasi' ? `<button onclick="status(${p.id},'dikonfirmasi')">Konfirmasi</button>` : ''}
+          ${buka ? `<button class="alt" onclick="confirm('Batalkan pesanan?')&&status(${p.id},'batal')">Batal</button>` : ''}</div></div>`;
+      }).join('');
+  },
+  async produk() {
+    const [list, tempat] = await Promise.all([q(db.from('produk').select('*').order('nama')), q(db.from('tempat').select('*').order('nama'))]);
+    isi.innerHTML = `<form class="card" onsubmit="tambah(event,'produk')"><select name="tempat_id" required><option value="">Beli di tempat mana?</option>
+      ${tempat.map(t => `<option value="${t.id}">${esc(t.nama)}</option>`).join('')}</select>
+      <input name="nama" placeholder="Nama produk" required><input name="harga" type="number" min="0" placeholder="Harga" required><button class="full">Tambah produk</button></form>` +
+      list.map(p => `<div class="card row"><div>${esc(p.nama)}<div class="sub">${rp(p.harga)} · ${esc(tempat.find(t => t.id === p.tempat_id)?.nama)}</div></div>
+      <div class="acts"><button class="alt" onclick="harga(${p.id},${p.harga})">Harga</button><button class="alt" onclick="aktif('produk',${p.id},${!p.aktif})">${p.aktif ? 'Aktif' : 'Mati'}</button></div></div>`).join('');
+  },
+  async tempat() {
+    const list = await q(db.from('tempat').select('*').order('nama'));
+    isi.innerHTML = `<form class="card" onsubmit="tambah(event,'tempat')"><input name="nama" placeholder="Nama tempat beli" required>
+      <input name="alamat" placeholder="Alamat"><input name="titik" placeholder="Titik dari Google Maps: -6.2001, 106.8166" required><button class="full">Tambah tempat</button></form>` +
+      list.map(t => `<div class="card row"><div>${esc(t.nama)}<div class="sub">${esc(t.alamat)}</div></div>
+      <button class="alt" onclick="aktif('tempat',${t.id},${!t.aktif})">${t.aktif ? 'Aktif' : 'Mati'}</button></div>`).join('');
+  },
+  async driver() {
+    const list = await q(db.from('profil').select('*').eq('peran', 'driver').order('nama'));
+    isi.innerHTML = `<form class="card" onsubmit="driverBaru(event)"><div class="sub">Buat dulu akunnya di Supabase > Authentication > Add user.</div>
+      <input name="email" type="email" placeholder="Email akun driver" required><input name="nama" placeholder="Nama" required><input name="wa" placeholder="Nomor WA" required><button class="full">Daftarkan driver</button></form>` +
+      list.map(d => `<div class="card row"><div>${esc(d.nama)}<div class="sub">${esc(d.nomor_wa)}</div></div>
+      <button class="alt" onclick="aktif('profil','${d.id}',${!d.aktif})">${d.aktif ? 'Aktif' : 'Mati'}</button></div>`).join('');
+  },
+  async setelan() {
+    const s = await q(db.from('pengaturan').select('*').single());
+    const F = { nama_app: 'Nama aplikasi', nomor_wa: 'Nomor WA admin (628...)', kontak: 'Kontak / info di halaman depan', tarif_dasar: 'Tarif dasar (Rp)', km_dasar: 'Berlaku untuk (km pertama)', tarif_per_km: 'Tarif per km berikutnya (Rp)', km_maks: 'Jarak maksimal (km)', faktor_jarak: 'Faktor jarak jalan (1.3 = +30% dari garis lurus)', biaya_tambahan: 'Biaya tambahan malam/hujan (Rp)', persen_driver: 'Bagian driver dari ongkir (%)' };
+    const teks = ['nama_app', 'nomor_wa', 'kontak'];
+    isi.innerHTML = `<form class="card" onsubmit="simpan(event)">` +
+      Object.entries(F).map(([k, v]) => `<label class="sub">${v}<input name="${k}" value="${esc(s[k])}" ${teks.includes(k) ? '' : 'type="number" step="any" min="0" required'}></label>`).join('') +
+      `<label><input type="checkbox" name="tambahan_aktif" ${s.tambahan_aktif ? 'checked' : ''}>Aktifkan biaya tambahan</label><br><br><button class="full">Simpan</button></form>`;
+  }
+};
+
+async function status(id, s) { await q(db.from('pesanan').update({ status: s }).eq('id', id)); tampil(); }
+async function tugaskan(id, d) {
+  await q(db.from('pesanan').update(d ? { driver_id: d, status: 'ditugaskan' } : { driver_id: null, status: 'dikonfirmasi' }).eq('id', id)); tampil();
+}
+async function aktif(tabel, id, v) { await q(db.from(tabel).update({ aktif: v }).eq('id', id)); tampil(); }
+async function harga(id, lama) {
+  const v = prompt('Harga baru', lama);
+  if (v === null || !/^\d+$/.test(v)) return;
+  await q(db.from('produk').update({ harga: +v }).eq('id', id)); tampil();
+}
+async function tambah(e, tabel) {
+  e.preventDefault();
+  const d = data(e.target);
+  if (tabel === 'tempat') {
+    const [lat, lng] = d.titik.split(',').map(Number);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return alert('Format titik: -6.2001, 106.8166');
+    delete d.titik; Object.assign(d, { lat, lng });
+  }
+  await q(db.from(tabel).insert(d)); tampil();
+}
+async function driverBaru(e) {
+  e.preventDefault();
+  const d = data(e.target);
+  await q(db.rpc('tambah_driver', { p_email: d.email, p_nama: d.nama, p_wa: d.wa })); tampil();
+}
+async function simpan(e) {
+  e.preventDefault();
+  const d = data(e.target);
+  d.tambahan_aktif = e.target.tambahan_aktif.checked;
+  d.nomor_wa = waNo(d.nomor_wa);
+  await q(db.from('pengaturan').update(d).eq('id', 1)); alert('Tersimpan');
+}
+
+(async () => {
+  if (await profilSaya('admin')) { $('#app').hidden = false; tampil(); }
+  else $('#login').hidden = false;
+})();
+</script></body></html>

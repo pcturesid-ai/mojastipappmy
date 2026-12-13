@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mojastip Driver</title><link rel="stylesheet" href="style.css"></head><body>
+<header><h1>Driver</h1><a href="#" onclick="keluar()">Keluar</a></header>
+<main><form id="login" class="card" hidden onsubmit="masuk(event)"><input name="email" type="email" placeholder="Email" required><input name="password" type="password" placeholder="Password" required><button class="full">Masuk</button></form>
+<div id="app" hidden><button class="full" onclick="kirimLokasi(true)">📍 Perbarui lokasi saya</button><p class="sub" id="info">Biarkan halaman ini terbuka supaya lokasi ikut diperbarui.</p><div id="isi"></div></div></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+<script>
+const LANJUT = { ditugaskan: ['diambil', 'Sudah diambil'], diambil: ['diantar', 'Mulai antar'], diantar: ['selesai', 'Selesai'] };
+let saya;
+async function kirimLokasi(manual) {
+  try {
+    const c = await posisi();
+    await q(db.rpc('lokasi_driver', { p_lat: c.latitude, p_lng: c.longitude }));
+    $('#info').textContent = 'Lokasi terkirim ' + new Date().toLocaleTimeString('id-ID');
+  } catch (e) { if (manual) alert(e.message); }
+}
+async function muat() {
+  const list = await q(db.from('pesanan').select('*, pesanan_item(*), tempat(*)').eq('driver_id', saya.id)
+    .in('status', Object.keys(LANJUT)).order('id'));
+  $('#isi').innerHTML = list.map(p => `<div class="card"><div class="row"><b>#${p.id} ${esc(p.nama)}</b><span class="tag">${p.status}</span></div>
+    <div class="sub">Beli di ${esc(p.tempat.nama)}, ${esc(p.tempat.alamat)}</div>
+    <div>${p.pesanan_item.map(i => `${i.jumlah}x ${esc(i.nama)}`).join('<br>')}</div>
+    <div class="sub">Antar ke ${esc(p.alamat)} ${p.catatan ? '· ' + esc(p.catatan) : ''}</div>
+    <div>Tagih <b>${rp(p.total)}</b> <span class="sub">(bagian kamu ${rp(p.bagian_driver)})</span></div>
+    <div class="acts"><a class="btn alt" target="_blank" href="${peta(p.tempat.lat, p.tempat.lng)}">Rute beli</a>
+    <a class="btn alt" target="_blank" href="${peta(p.lat, p.lng)}">Rute antar</a>
+    <a class="btn alt" target="_blank" href="${waLink(p.nomor_wa)}">WA</a>
+    <button onclick="maju(${p.id},'${LANJUT[p.status][0]}')">${LANJUT[p.status][1]}</button></div></div>`).join('') || '<div class="card">Belum ada order.</div>';
+}
+async function maju(id, s) { await q(db.rpc('ubah_status', { p_id: id, p_status: s })); muat(); }
+(async () => {
+  saya = await profilSaya('driver');
+  if (!saya) return $('#login').hidden = false;
+  $('#app').hidden = false;
+  muat(); kirimLokasi();
+  setInterval(muat, 20000); setInterval(kirimLokasi, 60000);
+})();
+</script></body></html>

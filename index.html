@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mojastip</title><link rel="stylesheet" href="style.css"></head><body>
+<header><h1 id="nama">Mojastip</h1><span class="sub" id="kontak" style="color:#d5e8df"></span></header>
+<main>
+  <div id="toko"></div>
+  <form id="form">
+    <h2>Data pengantaran</h2>
+    <input name="nama" placeholder="Nama" required maxlength="80">
+    <input name="wa" type="tel" placeholder="Nomor WhatsApp" required maxlength="20">
+    <textarea name="alamat" placeholder="Alamat lengkap dan patokan" required maxlength="300"></textarea>
+    <textarea name="catatan" placeholder="Catatan (opsional)" maxlength="300"></textarea>
+    <button type="button" class="alt full" id="lokasi">📍 Gunakan lokasi saya</button>
+    <input name="titik" placeholder="atau tempel titik: -6.2001, 106.8166" style="margin-top:8px">
+    <div class="card" id="ringkas"></div>
+  </form>
+  <div class="card" id="sukses" hidden></div>
+</main>
+<div class="bar" id="bar"><button form="form" id="pesan">Pesan via WA</button></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+<script>
+let set, tempat = [], produk = [], keranjang = {};
+const f = $('#form');
+const titik = () => {
+  const m = f.titik.value.match(/^\s*(-?\d+(\.\d+)?)\s*,\s*(-?\d+(\.\d+)?)\s*$/);
+  return m ? { lat: +m[1], lng: +m[3] } : null;
+};
+const isi = () => produk.filter(p => keranjang[p.id]);
+
+function gambar() {
+  $('#toko').innerHTML = tempat.map(t => {
+    const list = produk.filter(p => p.tempat_id === t.id);
+    return list.length ? `<h2>${esc(t.nama)}</h2><div class="sub">${esc(t.alamat)}</div>` + list.map(p => `
+      <div class="card row"><div>${esc(p.nama)}<div class="sub">${rp(p.harga)}</div></div>
+      <div class="qty">${keranjang[p.id] ? `<button type="button" class="alt" onclick="ubah(${p.id},-1)">−</button><b>${keranjang[p.id]}</b>` : ''}
+      <button type="button" onclick="ubah(${p.id},1)">+</button></div></div>`).join('') : '';
+  }).join('') || '<div class="card">Belum ada produk.</div>';
+
+  const items = isi(), sub = items.reduce((a, p) => a + p.harga * keranjang[p.id], 0);
+  const t = items[0] && tempat.find(x => x.id === items[0].tempat_id), pos = titik();
+  let ongkir = null, pesanOngkir = 'isi lokasi dulu';
+  if (t && pos) {
+    const jarak = Math.round(km(t.lat, t.lng, pos.lat, pos.lng) * set.faktor_jarak * 10) / 10;
+    if (jarak > set.km_maks) pesanOngkir = `di luar jangkauan (${jarak} km)`;
+    else ongkir = set.tarif_dasar + Math.ceil(Math.max(jarak - set.km_dasar, 0)) * set.tarif_per_km + (set.tambahan_aktif ? set.biaya_tambahan : 0);
+  }
+  $('#ringkas').innerHTML = `<div class="row"><span>Belanja</span><b>${rp(sub)}</b></div>
+    <div class="row"><span>Ongkir</span><b>${ongkir === null ? pesanOngkir : rp(ongkir)}</b></div>
+    <div class="row"><span>Total (bayar di tempat)</span><b>${ongkir === null ? '-' : rp(sub + ongkir)}</b></div>`;
+  $('#pesan').disabled = ongkir === null;
+}
+
+function ubah(id, n) {
+  const p = produk.find(x => x.id === id), lain = isi().find(x => x.tempat_id !== p.tempat_id);
+  if (n > 0 && lain) {
+    if (!confirm('Satu pesanan hanya dari satu tempat. Ganti isi keranjang?')) return;
+    keranjang = {};
+  }
+  keranjang[id] = Math.min(50, (keranjang[id] || 0) + n);
+  if (keranjang[id] <= 0) delete keranjang[id];
+  gambar();
+}
+
+$('#lokasi').onclick = async () => {
+  try { const c = await posisi(); f.titik.value = `${c.latitude.toFixed(6)}, ${c.longitude.toFixed(6)}`; gambar(); }
+  catch (e) { alert(e.message); }
+};
+f.titik.oninput = gambar;
+
+f.onsubmit = async e => {
+  e.preventDefault();
+  const pos = titik(), items = isi();
+  if (!pos || !items.length) return;
+  $('#pesan').disabled = true;
+  const { data, error } = await db.rpc('buat_pesanan', {
+    p_nama: f.nama.value, p_wa: f.wa.value, p_alamat: f.alamat.value, p_catatan: f.catatan.value,
+    p_lat: pos.lat, p_lng: pos.lng, p_items: items.map(p => ({ id: p.id, jumlah: keranjang[p.id] }))
+  });
+  if (error) { alert(error.message); return gambar(); }
+  const teks = [`Halo ${set.nama_app}, saya mau pesan (#${data.id})`, '',
+    ...items.map(p => `${keranjang[p.id]}x ${p.nama}`), '',
+    `Belanja: ${rp(data.subtotal)}`, `Ongkir: ${rp(data.ongkir)} (${data.jarak_km} km)`, `Total: ${rp(data.total)}`, '',
+    `Nama: ${f.nama.value}`, `Alamat: ${f.alamat.value}`, `Titik: https://maps.google.com/?q=${pos.lat},${pos.lng}`,
+    f.catatan.value ? `Catatan: ${f.catatan.value}` : ''].join('\n').trim();
+  f.hidden = $('#toko').hidden = $('#bar').hidden = true;
+  $('#sukses').hidden = false;
+  $('#sukses').innerHTML = `<h2>Pesanan #${data.id} tersimpan</h2><p>Kirim ke WhatsApp admin supaya segera dikonfirmasi.</p>
+    ${set.nomor_wa ? `<a class="btn full" href="${waLink(set.nomor_wa, teks)}">Kirim lewat WhatsApp</a>` : '<p class="sub">Nomor WA admin belum diisi.</p>'}
+    <p><a href="index.html">Pesan lagi</a></p>`;
+  scrollTo(0, 0);
+};
+
+(async () => {
+  [set, tempat, produk] = await Promise.all([
+    q(db.from('pengaturan').select('*').single()),
+    q(db.from('tempat').select('*').eq('aktif', true).order('nama')),
+    q(db.from('produk').select('*').eq('aktif', true).order('nama'))]);
+  $('#nama').textContent = set.nama_app; $('#kontak').textContent = set.kontak;
+  gambar();
+})();
+</script></body></html>
